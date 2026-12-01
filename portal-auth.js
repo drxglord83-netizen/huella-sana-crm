@@ -1,0 +1,18 @@
+'use strict';
+const $=id=>document.getElementById(id), c=supabase.createClient(HS_CONFIG.url,HS_CONFIG.key,{auth:{storageKey:'hs-portal-auth'}}), redirect=location.origin+location.pathname;
+let user=null, profile=null, pets=[], recovering=false;
+const msg=t=>$('msg').textContent=t;
+const values=f=>Object.fromEntries(new FormData(f));
+function check(r){if(r.error)throw r.error;return r.data;}
+async function run(fn){try{await fn()}catch(e){msg(e.message||'No se pudo completar la operación');}}
+async function load(){user=check(await c.auth.getUser()).user; if(!user)return; profile=check(await c.from('hs_clientes').select('*').eq('id',user.id).maybeSingle());pets=check(await c.from('hs_mascotas').select('*').eq('propietario',user.id));$('welcome').textContent='Hola, '+(profile?.nombre||user.email);if(profile){$('profile').elements.nombre.value=profile.nombre;$('profile').elements.celular.value=profile.celular;$('profile').elements.consent.checked=true;$('profile').elements.marketing.checked=profile.marketing;}$('pet').hidden=!profile;$('request').hidden=!profile||!pets.length;$('pets').textContent=pets.map(p=>p.nombre+' · '+p.especie+' · '+p.edad+' años').join('\n');let sel=$('request').elements.mascota;sel.replaceChildren(...pets.map(p=>new Option(p.nombre,p.id)));let h=check(await c.from('hs_portal_solicitudes').select('mascota,tipo,estado,creado').eq('usuario',user.id).order('creado',{ascending:false}));$('history').textContent=h.map(x=>x.mascota+' · '+x.tipo+' · '+x.estado).join('\n');}
+function show(session){$('auth').hidden=!!session||recovering;$('account').hidden=!session||recovering;$('recovery').hidden=!recovering;if(session&&!recovering)run(load);}
+c.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY')recovering=true;setTimeout(()=>show(session),0)});
+$('login').onsubmit=e=>{e.preventDefault();run(async()=>{check(await c.auth.signInWithPassword(values(e.target)));msg('Sesión iniciada');})};
+$('signup').onclick=()=>run(async()=>{if(!$('login').reportValidity())return;let d=values($('login'));check(await c.auth.signUp({...d,options:{emailRedirectTo:redirect}}));msg('Cuenta solicitada. Confirma tu correo si se requiere.');});
+$('reset').onclick=()=>run(async()=>{let email=$('login').elements.email;if(!email.reportValidity())return;check(await c.auth.resetPasswordForEmail(email.value,{redirectTo:redirect}));msg('Si existe la cuenta, revisa tu correo.');});
+$('newpass').onsubmit=e=>{e.preventDefault();run(async()=>{check(await c.auth.updateUser(values(e.target)));recovering=false;show(check(await c.auth.getSession()).session);msg('Contraseña actualizada');})};
+$('logout').onclick=()=>run(async()=>{check(await c.auth.signOut());user=null;profile=null;pets=[];location.reload()});
+$('profile').onsubmit=e=>{e.preventDefault();run(async()=>{let d=values(e.target);check(await c.from('hs_clientes').upsert({id:user.id,nombre:d.nombre,celular:d.celular,marketing:!!d.marketing}));await load();msg('Perfil guardado en la nube');})};
+$('pet').onsubmit=e=>{e.preventDefault();run(async()=>{let d=values(e.target);check(await c.from('hs_mascotas').insert({...d,propietario:user.id,edad:Number(d.edad),peso:d.peso?Number(d.peso):null}));e.target.reset();await load();msg('Mascota registrada');})};
+$('request').onsubmit=e=>{e.preventDefault();run(async()=>{let d=values(e.target),p=pets.find(p=>p.id===d.mascota);if(!p)throw Error('Selecciona una mascota');check(await c.from('hs_portal_solicitudes').insert({usuario:user.id,propietario:profile.nombre,correo:user.email,mascota:p.nombre,especie:p.especie,tipo:d.tipo,motivo:d.motivo,consentimiento:true}));await load();msg('Solicitud registrada; no confirma una cita.');})};
